@@ -1,5 +1,8 @@
 # rusthook
 
+[![CI](https://github.com/dtsar8/hookrelay-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/dtsar8/hookrelay-rust/actions/workflows/ci.yml)
+
+
 **hookrelay — Rust implementation** (crate/binary name: `rusthook`, historical)
 
 > Self-hosted webhook delivery service. One Rust binary + Postgres. Retries, DLQ, HMAC signatures, real-time delivery status (SSE).
