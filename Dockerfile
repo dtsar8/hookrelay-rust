@@ -10,7 +10,10 @@ RUN mkdir -p src \
  && rm -rf src target/release/deps target/release/.fingerprint
 
 COPY . .
-RUN cargo build --release \
+# Touch sources: context files keep host mtimes older than the stub binary
+# built above, and Cargo would otherwise consider the stub "fresh".
+RUN find src -name '*.rs' -exec touch {} + \
+ && cargo build --release \
  && strip target/release/rusthook \
  && cp target/release/rusthook /usr/local/bin/rusthook
 
