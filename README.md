@@ -205,7 +205,7 @@ docs/           SDLC: исходные данные и цель, анализ р
 
 ## Known limitations
 
-- Docker images were not built in the development sandbox (compose config validated); the first `docker compose up --build` is the control point.
+- Docker image built and smoke-tested via `docker compose up --build` (delivery verified); note the Dockerfile touches sources after COPY so Cargo cannot reuse the dependency-stub binary.
 
 - Single-process assumptions: the per-endpoint rate limiter and Prometheus
   counters are in-memory (reset on restart), so run exactly one binary per
