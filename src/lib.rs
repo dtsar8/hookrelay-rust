@@ -1,8 +1,9 @@
 //! rusthook: self-hosted webhook delivery service.
 //!
 //! One binary: Axum HTTP API + Postgres-backed worker pool. See README.md.
-//! HTTP API and delivery worker follow in later commits.
+//! Delivery worker and binary wiring follow in the next commit.
 
+pub mod api;
 pub mod config;
 pub mod db;
 pub mod domain;
