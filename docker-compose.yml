@@ -1,0 +1,51 @@
+name: rusthook
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: rusthook
+      POSTGRES_PASSWORD: rusthook
+      POSTGRES_DB: rusthook
+    ports:
+      # localhost only; override with DB_PORT if 5433 is taken
+      - "127.0.0.1:${DB_PORT:-5433}:5432"
+    volumes:
+      - rusthook-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rusthook"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app:
+    build: .
+    environment:
+      DATABASE_URL: postgres://rusthook:rusthook@db:5432/rusthook
+      BIND_ADDR: 0.0.0.0:8080
+      # Empty = API open (localhost dev). Set a real key before exposing the port.
+      API_KEY: ${API_KEY:-}
+      # 1 only for local webhook receivers (loopback/private targets)
+      ALLOW_PRIVATE_ENDPOINTS: ${ALLOW_PRIVATE_ENDPOINTS:-false}
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Optional demo receiver: docker compose --profile demo up
+  receiver:
+    image: python:3-alpine
+    profiles: ["demo"]
+    environment:
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-demo-secret-123456}
+    volumes:
+      - ./examples/receiver.py:/receiver.py:ro
+    command: ["python3", "/receiver.py"]
+    ports:
+      - "127.0.0.1:${RECEIVER_PORT:-9000}:9000"
+
+volumes:
+  rusthook-db:
