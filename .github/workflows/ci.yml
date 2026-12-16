@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: rusthook
+          POSTGRES_PASSWORD: rusthook
+          POSTGRES_DB: rusthook_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rusthook"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: cargo test (unit + integration vs Postgres)
+        env:
+          DATABASE_URL: postgres://rusthook:rusthook@127.0.0.1:5432/rusthook_test
+        run: cargo test -- --test-threads=1
+
+      - name: Docker smoke (build image, boot, /health)
+        env:
+          DATABASE_URL: postgres://rusthook:rusthook@127.0.0.1:5432/rusthook_test
+        run: |
+          docker build -t hookrelay-rust-ci .
+          docker run -d --name hookrelay-ci --network host \
+            -e DATABASE_URL="$DATABASE_URL" \
+            -e BIND_ADDR=127.0.0.1:18080 \
+            -e ALLOW_PRIVATE_ENDPOINTS=1 \
+            hookrelay-rust-ci
+          ok=""
+          for i in $(seq 1 30); do
+            if curl -fs http://127.0.0.1:18080/health; then ok=1; break; fi
+            sleep 2
+          done
+          if [ -z "$ok" ]; then
+            echo "--- container logs ---"
+            docker logs hookrelay-ci || true
+            docker rm -f hookrelay-ci || true
+            exit 1
+          fi
+          docker rm -f hookrelay-ci
