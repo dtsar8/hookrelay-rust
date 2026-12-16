@@ -201,7 +201,7 @@ src/
 migrations/    85 lines of SQL (endpoints/events/deliveries/attempts/dlq)
 tests/         end-to-end flow against real Postgres + mock receiver
 examples/      stdlib-only demo receiver with signature verification
-docs/           SDLC: исходные данные и цель, анализ решений, проверка, доработка [(подробнее)](docs/SDLC.md)
+docs/           SDLC: inputs, goals, decision analysis, verification, iteration [(details)](docs/SDLC.md)
 ```
 
 ~2,100 lines of Rust in `src/` including unit tests; 85 lines of SQL.

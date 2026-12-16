@@ -1,262 +1,261 @@
-# rusthook: адаптация задания и SDLC
+# hookrelay-rust: spec adaptation and SDLC
 
-Документ переводит исходное техзадание в рабочую форму — **исходные данные →
-цель → логика → этапы исследования/реализации → анализ примерных решений →
-проверка после внедрения (коррекция/замена) → доработка алгоритма** — и показывает,
-как каждый этап SDLC виден в коде и его комментариях. Уровень исполнения — Middle:
-самостоятельные архитектурные решения, проверка гипотез тестами и честный список
-ограничений вместо «работает на моей машине».
+This document translates the original spec into a working form — **inputs →
+goal → logic → research/implementation stages → analysis of reference solutions →
+verification after implementation (correction/replacement) → algorithm refinement** — and shows
+how each SDLC stage is visible in the code and its comments. Execution level: Mid-level engineer:
+independent architectural decisions, hypothesis verification by tests, and an honest list
+of limitations instead of "works on my machine".
 
 ---
 
-## 1. Исходные данные (вход)
+## 1. Inputs
 
-### 1.1 Продуктовые требования
+### 1.1 Product requirements
 
-| # | Фича | Приоритет |
-|---|------|-----------|
-| 1 | `POST /events` — принять событие (JSON) | MVP |
-| 2 | `POST /endpoints` — зарегистрировать webhook URL + secret | MVP |
-| 3 | Delivery worker: async отправка (`reqwest`) | MVP |
+| # | Feature | Priority |
+|---|---------|----------|
+| 1 | `POST /events` — accept an event (JSON) | MVP |
+| 2 | `POST /endpoints` — register webhook URL + secret | MVP |
+| 3 | Delivery worker: async dispatch (`reqwest`) | MVP |
 | 4 | Retry, exponential backoff: 5s → 5min → 30min → 2h → 5h → 10h | MVP |
-| 5 | DLQ после исчерпания retry: таблица, `GET /dlq`, `POST /dlq/:id/replay` | MVP |
-| 6 | HMAC-SHA256 подпись `X-Signature: v1=...`, `X-Timestamp` | MVP |
-| 7 | Idempotency key — dedup по `event_id` | MVP |
+| 5 | DLQ after retry exhaustion: table, `GET /dlq`, `POST /dlq/:id/replay` | MVP |
+| 6 | HMAC-SHA256 signature `X-Signature: v1=...`, `X-Timestamp` | MVP |
+| 7 | Idempotency key — dedup by `event_id` | MVP |
 | 8 | SSE `GET /events/:id/attempts` | v1.1 |
-| 9 | Rate limiting на endpoint (per-URL) | v1.1 |
+| 9 | Rate limiting per endpoint (per-URL) | v1.1 |
 | 10 | Prometheus `/metrics` | v1.1 |
-| 11 | Multi-tenant: API key → изоляция | v2 |
+| 11 | Multi-tenant: API key → data isolation | v2 |
 | 12 | gRPC API (streaming status) | v2 |
 
-### 1.2 Нефункциональные ограничения
+### 1.2 Non-functional constraints
 
-- Стек обязателен: `tokio` + `axum` + `sqlx` (Postgres) + `reqwest`, один бинарник.
-- Очередь доставки — только Postgres (`FOR UPDATE SKIP LOCKED`), без брокера.
-- Деплой: один Dockerfile, `docker compose up` (app + Postgres).
-- Бюджет кода: ≤ 3000 строк Rust (без тестов), ≤ 200 строк SQL.
-- Тесты: integration с реальным Postgres.
+- Stack is mandatory: `tokio` + `axum` + `sqlx` (Postgres) + `reqwest`, single binary.
+- Delivery queue: Postgres only (`FOR UPDATE SKIP LOCKED`), no message broker.
+- Deploy: one Dockerfile, `docker compose up` (app + Postgres).
+- Code budget: ≤ 3000 lines of Rust (excluding tests), ≤ 200 lines of SQL.
+- Tests: integration with real Postgres.
 
-### 1.3 Условия среды (фактические входные ограничения)
+### 1.3 Environment constraints (actual input limitations)
 
-- Рабочий каталог на старте был пустым, репозитория не было.
-- Rust-тулчейн не установлен; корень ФС заполнен на 100% (~150–277 MB свободно).
-  Следствие, принятое на этапе реализации: тулчейн, GCC и тестовый Postgres
-  размещены в `/tmp` (tmpfs). Это ограничение **окружения**, а не проекта:
-  Dockerfile использует стандартный `rust:1-bookworm`, перенос на обычную машину
-  ничего в коде не меняет (см. дефект D6 в §6).
+- Working directory was empty at start; no existing repository.
+- Rust toolchain not installed; root filesystem ~100% full (~150–277 MB free).
+  Consequence accepted during implementation: toolchain, GCC and test Postgres
+  placed in `/tmp` (tmpfs). This is an **environment** constraint, not a project one:
+  the Dockerfile uses the standard `rust:1-bookworm` image; moving to a normal machine
+  changes nothing in the code (see defect D6 in §6).
 
-### 1.4 Открытые вопросы, которые ТЗ оставляет на исполнителя
+### 1.4 Open questions left to the implementor by the spec
 
-Сколько workers и backpressure; фиксированный или per-endpoint retry schedule;
-нужен ли jitter; семантика replay (новая attempt vs новый event) и TTL DLQ;
-auth (Bearer или без); SSRF-защита; лимит payload; форма SSE и метрик.
-Закрыты явными решениями в §3.4 — это и есть проектная работа этапа Design.
+Number of workers and backpressure; fixed vs. per-endpoint retry schedule;
+whether to add jitter; replay semantics (new attempt vs. new event) and DLQ TTL;
+auth (Bearer or none); SSRF protection; payload size limit; SSE and metrics format.
+Closed by explicit decisions in §3.4 — that is the design work of the Design stage.
 
 ---
 
-## 2. Цель и критерии приёмки
+## 2. Goal and acceptance criteria
 
-**Цель:** self-hosted webhook delivery service в одном Rust-бинарнике + Postgres,
-который можно поднять одной командой, прочитать за один вечер (~2k строк) и
-который не теряет события при сбоях приёмника: доставляет с retry, увозит
-безнадёжные в DLQ и даёт replay.
+**Goal:** self-hosted webhook delivery service in a single Rust binary + Postgres,
+launchable with one command, readable in one evening (~2k lines), that does not
+lose events on receiver failure: delivers with retry, moves hopeless events to DLQ,
+and provides replay.
 
-| Критерий приёмки | Проверка | Статус |
+| Acceptance criterion | Verification | Status |
 |---|---|---|
-| `docker compose up` поднимает app + Postgres | `docker compose config` валиден; образ собран и smoke-проверен после аудита | ⚠️ частично, см. §9 |
-| Сценарий: endpoint → event → доставка с валидной HMAC-подписью | integration test + smoke с `examples/receiver.py` | ✅ |
-| Идемпотентность: повторный ключ не доставляет второй раз | integration test | ✅ |
-| Retry исчерпан → DLQ → replay → доставлено | integration test (ускоренный schedule) | ✅ |
-| SSE отдаёт attempt и финальный done | smoke (curl -N) | ✅ |
-| `/metrics` содержит счётчики доставок | integration test + smoke | ✅ |
-| `cargo test` зелёный; clippy без предупреждений | локальный прогон | ✅ |
-| Бюджет строк: Rust ≤ 3000, SQL ≤ 200 | `wc -l`: 2137 (с unit-тестами), 85 | ✅ |
+| `docker compose up` starts app + Postgres | `docker compose config` valid; image built and smoke-verified | ⚠️ partial, see §9 |
+| Scenario: endpoint → event → delivery with valid HMAC signature | integration test + smoke with `examples/receiver.py` | ✅ |
+| Idempotency: duplicate key does not trigger a second delivery | integration test | ✅ |
+| Retry exhausted → DLQ → replay → delivered | integration test (accelerated schedule) | ✅ |
+| SSE delivers attempt frame and final done frame | smoke (curl -N) | ✅ |
+| `/metrics` contains delivery counters | integration test + smoke | ✅ |
+| `cargo test` green; clippy warning-free | local run | ✅ |
+| Code budget: Rust ≤ 3000, SQL ≤ 200 | `wc -l`: 2137 (with unit tests), 85 | ✅ |
 
 ---
 
-## 3. Логика решения (концепция)
+## 3. Design (concept)
 
-### 3.1 Модель данных
+### 3.1 Data model
 
 ```
-events ──1──< deliveries >──1── endpoints     (fan-out: событие × endpoint)
+events ──1──< deliveries >──1── endpoints     (fan-out: event × endpoint)
                     │
-                    └──1──< attempts          (журнал каждой HTTP-попытки)
-                    └──0..1─< dlq             (открытая запись: не replayed)
+                    └──1──< attempts          (log of each HTTP attempt)
+                    └──0..1─< dlq             (open entry: not yet replayed)
 ```
 
-Ключевое решение: между событием и доставкой существует отдельная сущность
-`delivery` со своим state machine. Без неё retry/DLQ/rate-limit приходится
-прикручивать к `event`, а fan-out на несколько endpoint’ов становится кашей.
+Key decision: a separate `delivery` entity with its own state machine sits between event and
+attempt. Without it, retry/DLQ/rate-limit have to be bolted onto `event`, and fan-out to
+multiple endpoints becomes messy.
 
-### 3.2 State machine доставки
+### 3.2 Delivery state machine
 
 ```
 pending → in_flight → delivered
                       ↘ failed → retry_scheduled → in_flight → …
                                             ↘ dlq → (replay) pending
-               in_flight → cancelled   (endpoint отключён / DLQ purged)
+               in_flight → cancelled   (endpoint disabled / DLQ purged)
 ```
 
-Инварианты: `dlq` не терминален только через replay; на delivery — не более
-одной *открытой* DLQ-записи (partial unique index `WHERE replayed_at IS NULL`);
-`attempt_count` монотонно растёт внутри цикла и сбрасывается только replay’ем.
+Invariants: `dlq` is non-terminal only via replay; at most one *open* DLQ entry per delivery
+(partial unique index `WHERE replayed_at IS NULL`); `attempt_count` is monotonically
+increasing within the cycle and reset only by replay.
 
-### 3.3 Алгоритм доставки (один проход worker’а)
+### 3.3 Delivery algorithm (one worker pass)
 
 ```
-claim (SKIP LOCKED, due ИЛИ зависший in_flight > 5 мин)
-  → endpoint активен?        нет → cancelled
-  → SSRF-проверка URL        нет → failed(permanent) → DLQ
-  → rate limit окна 60с      нет → retry_scheduled +1с (попытка НЕ тратится)
-  → POST payload + HMAC(ts.body), заголовки X-Event-Id/X-Delivery-Id/X-Attempt
-  → 2xx                      → delivered
-  → retryable + есть запас   → retry_scheduled (delay из schedule × jitter)
-  → retryable без запаса ИЛИ permanent → dlq(reason)
+claim (SKIP LOCKED, due OR stale in_flight > 5 min)
+  → endpoint active?       no → cancelled
+  → SSRF check URL         no → failed(permanent) → DLQ
+  → rate limit 60 s window no → retry_scheduled +1 s (attempt NOT consumed)
+  → POST payload + HMAC(ts.body), headers X-Event-Id/X-Delivery-Id/X-Attempt
+  → 2xx                    → delivered
+  → retryable + budget left → retry_scheduled (delay from schedule × jitter)
+  → retryable no budget OR permanent → dlq(reason)
 ```
 
-Семантика — **at-least-once**: падение между «приёмник принял» и «мы записали
-успех» даёт повторную доставку. Это осознанный выбор (как у всех аналогов):
-приёмник дедуплицирует по стабильному `X-Event-Id`.
+Semantics: **at-least-once**. A crash between "receiver accepted" and "we recorded success"
+causes a re-delivery. This is a deliberate choice (same as all comparable products):
+the receiver deduplicates via the stable `X-Event-Id`.
 
-### 3.4 Семантические решения (закрытие открытых вопросов ТЗ)
+### 3.4 Semantic decisions (closing the spec's open questions)
 
-| Вопрос из ТЗ | Решение | Обоснование |
+| Open question | Decision | Rationale |
 |---|---|---|
-| Schedule 6 интервалов = сколько попыток? | 7 попыток (1 + 6 retry), ~~17.6 ч | Интервалы задают переходы между попытками; 6 интервалов ⇒ 7 попыток |
-| Max attempts: 8 (Svix) или 5? | 7, следует из schedule выше | Не выдумывать отдельную константу поверх schedule |
-| Jitter? | ±20% вокруг delay | Без jitter все воркеры долбят упавший приёмник одновременно |
-| Replay: новая attempt или новый event? | Новая attempt-серия того же delivery, бюджет сброшен, история сохранена | Новый event потерял бы связь с исходной попыткой и аудит |
-| DLQ TTL / purge | Авто-TTL нет; есть явный purge (entry удаляется, delivery → cancelled) | MVP: оператор решает сам; авто-удаление молча теряет данные |
-| Куда fan-out без `endpoint_ids`? | Во все активные endpoints на момент отправки | Ожидаемая семантика webhook-сервиса; пустой список = все |
-| Retry на 4xx? | Permanent (кроме 408/429) сразу в DLQ | `400` за 18 часов не починится; это ошибка отправителя/конфига |
-| Auth в MVP? | Опциональный `API_KEY` (Bearer/X-Api-Key); без него API открыт + warn в лог | Без ключаудобно локально; с ключом — хоть какая-то граница. Полноценный multi-tenant — v2 |
-| SSRF? | Да: проверка при регистрации и каждой доставке; `ALLOW_PRIVATE_ENDPOINTS=1` только для локали | Тривиальная защита от `169.254.169.254`; остаточный риск — §9 |
-| SSE чем пушить? | Polling Postgres раз в 500 мс из SSE-хендлера | `LISTEN/NOTIFY` + триггер — лишняя сложность ради MVP; polling честно задокументирован |
-| Rate limit где? | In-memory fixed window per endpoint, в воркере | Один процесс — допустимо; мультипроцесс потребует Redis/PG (v2) |
+| Schedule has 6 intervals = how many attempts? | 7 attempts (1 + 6 retries), ~17.6 h total | Intervals define transitions between attempts; 6 intervals ⇒ 7 attempts |
+| Max attempts: 8 (Svix) or 5? | 7, follows from schedule | No separate constant on top of the schedule |
+| Jitter? | ±20% around delay | Without jitter all workers hammer a downed receiver at the same time |
+| Replay: new attempt or new event? | New attempt series on the same delivery, budget reset, history preserved | A new event would lose the link to the original attempt and audit trail |
+| DLQ TTL / purge | No auto-TTL; explicit purge (entry deleted, delivery → cancelled) | MVP: operator decides; auto-delete silently loses data |
+| Fan-out without `endpoint_ids`? | All active endpoints at send time | Expected webhook-service semantics; empty list = all |
+| Retry on 4xx? | Permanent (except 408/429) → DLQ immediately | A `400` will not fix itself after 18 hours; that is a sender/config error |
+| Auth in MVP? | Optional `API_KEY` (Bearer/X-Api-Key); without key API is open + warn in log | No key = convenient locally; with key = at least a boundary. Full multi-tenant = v2 |
+| SSRF? | Yes: check on registration and each delivery; `ALLOW_PRIVATE_ENDPOINTS=1` local-only | Trivial protection against `169.254.169.254`; residual risk in §9 |
+| SSE push mechanism? | Poll Postgres every 500 ms from the SSE handler | `LISTEN/NOTIFY` + trigger is extra complexity for MVP; polling is honestly documented |
+| Rate limit where? | In-memory fixed window per endpoint, in the worker | Single process — acceptable; multi-process requires Redis or Postgres counters (v2) |
 
 ---
 
-## 4. Этапы исследования и реализации
+## 4. Research and implementation stages
 
-Исходный план ТЗ — 3–4 недели по вечерам. Ниже — те же этапы SDLC, сопоставленные
-с фактическим выполнением: реализация прошла все этапы за одну сессию
-итерациями «написал → проверил → исправил», что не отменяет структуру этапов.
+The original plan in the spec was 3–4 weeks of evenings. Below: the same SDLC stages mapped
+to the actual execution. The implementation went through all stages in a single session
+via "wrote → verified → fixed" iterations, which does not change the structure of the stages.
 
-| Этап SDLC | Содержание | Артефакты | План ТЗ |
+| SDLC stage | Content | Artifacts | Spec plan |
 |---|---|---|---|
-| 1. Requirements | Адаптация ТЗ: вход (§1), критерии приёмки (§2), закрытие открытых вопросов (§3.4) | этот документ | неделя 1, начало |
-| 2. Research | Анализ аналогов (§5): что заимствовать, что отвергнуть под нишу «читаемый минимум» | §5, README | неделя 1 |
-| 3. Design | Модель данных, state machine, алгоритм §3.3, схема HMAC, политика retry/DLQ, SSRF-модель | `migrations/`, `domain.rs`, `security.rs` | неделя 1 |
-| 4. Implementation A | Scaffolding: config/state/error, endpoints+events API, worker без retry | `api.rs`, `worker.rs`, `db.rs` | неделя 1 |
-| 5. Implementation B | Retry+jitter, DLQ+replay/purge, idempotency, HMAC | `worker.rs`, `db.rs`, `security.rs` | неделя 2 |
-| 6. Implementation C | SSE, metrics, rate limit, Dockerfile/compose, integration test | `api.rs`, `metrics.rs`, `Dockerfile`, `tests/` | неделя 3 |
-| 7. Verification | Unit → integration (реальный PG) → smoke E2E → clippy/fmt → release build | §6, приложение A | недели 3–4 |
-| 8. Correction | Дефекты D1–D5: починка компонентов, замена локальных реализаций (§6) | коммиты, комментарии `[SDLC: Verification]` | неделя 4 |
-| 9. Refinement / Release | Доработка алгоритмов (§7), README, git-история по этапам (§8) | §7, README | неделя 4 |
+| 1. Requirements | Spec adaptation: inputs (§1), acceptance criteria (§2), closing open questions (§3.4) | this document | week 1, start |
+| 2. Research | Reference analysis (§5): what to borrow, what to reject for the "readable minimum" niche | §5, README | week 1 |
+| 3. Design | Data model, state machine, algorithm §3.3, HMAC scheme, retry/DLQ policy, SSRF model | `migrations/`, `domain.rs`, `security.rs` | week 1 |
+| 4. Implementation A | Scaffolding: config/state/error, endpoints+events API, worker without retry | `api.rs`, `worker.rs`, `db.rs` | week 1 |
+| 5. Implementation B | Retry+jitter, DLQ+replay/purge, idempotency, HMAC | `worker.rs`, `db.rs`, `security.rs` | week 2 |
+| 6. Implementation C | SSE, metrics, rate limit, Dockerfile/compose, integration test | `api.rs`, `metrics.rs`, `Dockerfile`, `tests/` | week 3 |
+| 7. Verification | Unit → integration (real Postgres) → smoke E2E → clippy/fmt → release build | §6, Appendix A | weeks 3–4 |
+| 8. Correction | Defects D1–D5: component fixes, local implementation replacements (§6) | commits, `[SDLC: Verification]` comments | week 4 |
+| 9. Refinement / Release | Algorithm refinements (§7), README, staged git history (§8) | §7, README | week 4 |
 
 ---
 
-## 5. Анализ примерных решений (аналоги)
+## 5. Reference solution analysis
 
-| Проект | Что берём | Что отвергаем и почему |
+| Project | What to borrow | What to reject and why |
 |---|---|---|
-| **Svix** (Rust, MIT) | Схема подписи `v1=<hmac(ts.body)>` + `X-Timestamp` (привычна пользователям), идею щедрого окна retry (у Svix 8 попыток/27ч → у нас 7/~~17.6 ч из заданного schedule), стабильный event id для дедупа | Масштаб: multi-tenancy, 11 SDK, org/application иерархия — это 10k+ строк и месяцы. Наша ниша — противоположная: один оператор, один сервис |
-| **Hook0** (Rust, SSPL) | Акцент на DLQ как первоклассной сущности, а не логе ошибок | Двухфазный backoff и SSPL-лицензия: нам нужен простой фиксированный schedule и MIT |
-| **Spooled** (Rust, Apache 2.0) | Подход «очередь в Postgres без брокера» | gRPC как основной API: REST проще для MVP и для curl-диагностики; gRPC — v2 (пункт 12 ТЗ) |
-| **Convoy** (Go, ELv2) | Идею per-endpoint настроек как направление развития | Configurable retry на endpoint в MVP: лишняя поверхность конфигурации. Один schedule в конфиге процесса читаемее и тестируемее |
-| **Hookdeck Outpost** (Go, Apache 2.0) | Inventory фич как чек-лист полноты (retry, DLQ, dashboard) | Redis + MQ в стеке: цель ТЗ — «один бинарник + Postgres», деплой одной командой |
+| **Svix** (Rust, MIT) | Signature scheme `v1=<hmac(ts.body)>` + `X-Timestamp` (familiar to users), generous retry window idea (Svix: 8 attempts/27h → ours: 7/~17.6h from spec schedule), stable event id for dedup | Scale: multi-tenancy, 11 SDKs, org/application hierarchy — 10k+ lines and months. Our niche is the opposite: single operator, single service |
+| **Hook0** (Rust, SSPL) | DLQ as a first-class entity, not an error log | Two-phase backoff and SSPL license: we need a simple fixed schedule and MIT |
+| **Spooled** (Rust, Apache 2.0) | "Queue in Postgres, no broker" approach | gRPC as the primary API: REST is simpler for MVP and curl diagnostics; gRPC = v2 (spec item 12) |
+| **Convoy** (Go, ELv2) | Per-endpoint settings as a direction for growth | Configurable retry per endpoint in MVP: extra configuration surface. One schedule in process config is more readable and testable |
+| **Hookdeck Outpost** (Go, Apache 2.0) | Feature inventory as a completeness checklist (retry, DLQ, dashboard) | Redis + MQ in the stack: spec goal is "single binary + Postgres", one-command deploy |
 
-**Вывод исследования:** ниша проекта — не «ещё один Svix», а читаемый минимум с
-сильным DLQ. Поэтому каждая фича TЗ проверялась вопросом «можно ли выкинуть
-сложность, не теряя сценарий приёмки §2»: так появились polling-SSE вместо
-NOTIFY, фиксированный schedule вместо per-endpoint конфига и ручной Prometheus
-text вместо клиентской библиотеки.
+**Research conclusion:** the project niche is not "another Svix" but a readable minimum with
+strong DLQ. Every spec feature was tested against "can we drop the complexity without losing
+acceptance criterion §2?": that is how polling SSE emerged instead of NOTIFY, a fixed schedule
+instead of per-endpoint config, and hand-rolled Prometheus text instead of a client library.
 
 ---
 
-## 6. Проверка после внедрения: коррекция или замена реализации
+## 6. Post-implementation verification: correction or replacement
 
-Метод: каждый слой проверялся фактическим запуском, а не чтением кода —
-unit (чистая логика) → integration (реальный Postgres + mock receiver) →
-smoke E2E (бинарник + curl + `examples/receiver.py`) → clippy/fmt → release.
-Дефекты фиксировались по циклу «симптом → гипотеза → минимальная коррекция →
-регрессионная проверка». Итог честно: **концепция в целом не заменялась**
-(архитектура §3 выдержала проверку), заменены реализации отдельных компонентов.
+Method: each layer verified by actually running it, not by reading code —
+unit (pure logic) → integration (real Postgres + mock receiver) →
+smoke E2E (binary + curl + `examples/receiver.py`) → clippy/fmt → release.
+Defects tracked via "symptom → hypothesis → minimum correction → regression check".
+Honest summary: **the concept was not replaced** (architecture §3 held up under
+verification); individual component implementations were replaced.
 
-| ID | Где поймано | Симптом | Причина | Коррекция / замена | Регрессия |
+| ID | Where caught | Symptom | Cause | Correction / replacement | Regression |
 |---|---|---|---|---|---|
-| D1 | Integration | Доставка вечно `pending`, воркер молчит | Claim-SQL: в `RETURNING` ссылался на `e`/`ep`, которых не было в `FROM` (`missing FROM-clause entry`) | **Исправлен компонент** `db::claim_deliveries`: `FROM claimed c, events e, endpoints ep`, claimed тянет FK-колонки | Integration: pending → delivered |
-| D2 | Компиляция тестов | `Sse<ReceiverStream>` ≠ `Sse<KeepAliveStream<…>>` | axum 0.8: `.keep_alive()` меняет тип потока | **Исправлен тип** хендлера SSE (концепция polling не тронута) | Smoke: кадры attempt/done |
-| D3 | Компиляция | Нет метода `port_or_known_port` | Дрейф API крейта `url` | Замена вызова на `port_or_known_default` | Clippy/test зелёные |
-| D4 | Smoke E2E на старте | `ALLOW_PRIVATE_ENDPOINTS=1` → `invalid value … not true or false`, процесс умер | `bool::from_str` не знает `1` | **Заменён парсер**: `config::env_bool` принимает 1/true/yes/on и 0/false/no/off — совместимость с compose-стилем | Повторный smoke полностью зелёный |
-| D5 | Clippy | `incompatible_msrv`: `is_unique_local` стабилен с 1.84, заявлено 1.82 | Заявленный MSRV ниже фактически используемого std API | Поднят `rust-version` до 1.84 (честный MSRV вместо полифилла) | Clippy чист |
-| D6 | Verification окружения | Нет `cc`; линковка через `rust-lld` даёт сегфолтящий бинарник (нет `crtbegin.o`) | Окружение без gcc, системный диск заполнен | **Заменена стратегия сборки окружения**: GCC собран из пакетов вне репозитория (локальный тулчейн). Проект не затронут: в Dockerfile стандартный `rust`-образ | C и Rust hello, затем весь билд |
+| D1 | Integration | Delivery stuck `pending`, worker silent | Claim SQL: `RETURNING` referenced `e`/`ep` aliases not in `FROM` (`missing FROM-clause entry`) | **Component fixed** `db::claim_deliveries`: `FROM claimed c, events e, endpoints ep`, claimed pulls FK columns | Integration: pending → delivered |
+| D2 | Test compilation | `Sse<ReceiverStream>` ≠ `Sse<KeepAliveStream<…>>` | axum 0.8: `.keep_alive()` changes the stream type | **SSE handler type fixed** (polling concept unchanged) | Smoke: attempt/done frames |
+| D3 | Compilation | No method `port_or_known_port` | API drift in the `url` crate | Call replaced with `port_or_known_default` | Clippy/test green |
+| D4 | Smoke E2E on start | `ALLOW_PRIVATE_ENDPOINTS=1` → `invalid value … not true or false`, process died | `bool::from_str` does not recognise `1` | **Parser replaced**: `config::env_bool` accepts 1/true/yes/on and 0/false/no/off — compatible with compose style | Smoke fully green |
+| D5 | Clippy | `incompatible_msrv`: `is_unique_local` stable from 1.84, declared 1.82 | Declared MSRV below the std API actually used | `rust-version` bumped to 1.84 (honest MSRV rather than a polyfill) | Clippy clean |
+| D6 | Environment verification | No `cc`; linking with `rust-lld` produces a segfaulting binary (missing `crtbegin.o`) | Environment without gcc, system disk full | **Build environment strategy replaced**: GCC built from out-of-repo packages (local toolchain). Project untouched: Dockerfile uses standard `rust` image | C and Rust hello, then full build |
 
 ---
 
-## 7. Доработка алгоритма и реализация
+## 7. Algorithm refinements
 
-После базовой реализации (этапы 4–6) алгоритм доставки доработан по итогам
-проверки и анализа отказов. Каждая доработка — с обоснованием, а не «на всякий случай»:
+After the base implementation (stages 4–6) the delivery algorithm was refined based on
+verification results and failure analysis. Each refinement is justified, not added "just in case":
 
-| Доработка | Было → стало | Зачем |
+| Refinement | Before → after | Rationale |
 |---|---|---|
-| Reclaim зависших доставок | `in_flight` навсегда → claim подхватывает `in_flight` старше 5 мин | Падение воркера посреди POST не должно хоронить доставку. 5 мин ≫ timeout запроса (10 с) — ложных reclaim’ов в норме нет |
-| Ограниченное чтение ответа | `resp.text()` целиком → чанками до 8 KiB, в журнал ≤1024 символов | Сломанный/враждебный приёмник не должен OOM’ить воркер бесконечным телом |
-| Redirect policy | Дефолт reqwest (≤10, куда угодно) → ≤3 и стоп на заблокированный хост | Дефолт — дыра в SSRF; `Policy::none` ломает легитимные http→https редиректы |
-| Rate limit без сжигания попыток | (не было) → при лимите доставка уходит в `retry_scheduled` +1 с, `attempt_count` не растёт | Лимит — не ошибка доставки; бюджет попыток должен тратиться на реальные POST’ы |
-| Уникальность открытой DLQ-записи | Обычный INSERT → `ON CONFLICT … WHERE replayed_at IS NULL DO NOTHING` + partial unique index | После replay доставка может снова упасть в DLQ; индекс гарантирует «одна открытая запись», не полагаясь на дисциплину кода |
-| Метрики без зависимостей | Крейт prometheus → ручная текстовая экспозиция (счётчики + гистограмма с бакетами) | −1 тяжёлая зависимость, формат тот же; видно, что именно отдаётся |
+| Reclaim stale deliveries | `in_flight` forever → claim picks up `in_flight` older than 5 min | A worker crash mid-POST must not bury a delivery. 5 min ≫ request timeout (10 s) — no false reclaims under normal conditions |
+| Bounded response reading | `resp.text()` in full → chunked up to 8 KiB, logged up to 1024 chars | A broken or hostile receiver must not OOM the worker with an infinite body |
+| Redirect policy | reqwest default (≤10, any host) → ≤3 and stop on blocked host | Default is an SSRF hole; `Policy::none` breaks legitimate http→https redirects |
+| Rate limit without consuming attempts | (absent) → at limit: delivery goes to `retry_scheduled` +1 s, `attempt_count` unchanged | Rate limit is not a delivery failure; the attempt budget should be spent on actual POSTs |
+| DLQ entry uniqueness | Plain INSERT → `ON CONFLICT … WHERE replayed_at IS NULL DO NOTHING` + partial unique index | After replay a delivery can fail into DLQ again; the index guarantees "one open entry", without relying on code discipline |
+| Metrics without dependencies | `prometheus` crate → hand-rolled text exposition (counters + histogram with buckets) | −1 heavy dependency, same format; visible exactly what is returned |
 
 ---
 
-## 8. SDLC в комментариях и коммитах
+## 8. SDLC in comments and commits
 
-Трассировка «этап → артефакт» поддерживается двумя механизмами:
+Traceability "stage → artifact" is maintained by two mechanisms:
 
-**Комментарии в коде** (правило Middle-уровня: комментарий объясняет *почему*, а не *что*).
-Теги расставлены только там, где живёт решение или вывод проверки:
+**Code comments** (mid-level rule: comment explains *why*, not *what*).
+Tags placed only where the decision or verification result lives:
 
-| Этап | Где в коде |
+| Stage | Location in code |
 |---|---|
-| Design | `src/domain.rs` — политика retry/DLQ и закрытые вопросы ТЗ; `src/security.rs` — SSRF-модель |
-| Verification | `src/security.rs` — остаточный риск TOCTOU; `src/worker.rs` — at-least-once и reclaim; `src/db.rs::claim_deliveries` — дефект D1 |
-| Карта модулей | `src/lib.rs` — crate-level SDLC map |
+| Design | `src/domain.rs` — retry/DLQ policy and closed spec questions; `src/security.rs` — SSRF model |
+| Verification | `src/security.rs` — residual TOCTOU risk; `src/worker.rs` — at-least-once and reclaim; `src/db.rs::claim_deliveries` — defect D1 |
+| Module map | `src/lib.rs` — crate-level SDLC map |
 
-**Коммиты** (история читается как этапы, каждый коммит собирается и несёт свои тесты):
+**Commits** (history reads as stages, each commit builds and carries its tests):
 `a9cec76` idea → `627d903` skeleton → `003d63b` domain → `547926d` db/state/metrics →
 `8d27275` api → `ea85d9b` worker+bin (smoke) → `1423302` integration tests →
-`03ad937` deploy → финальный коммит с этим документом. SDLC-аннотации в комментариях
-кода появились вместе с соответствующими модулями. Дальше правило: каждая фича —
-отдельный коммит с указанием этапа и способа проверки в сообщении.
+`03ad937` deploy → final commit with this document. SDLC annotations in code comments
+appeared together with the corresponding modules. Rule going forward: each feature in its
+own commit, with stage and verification method in the message.
 
 ---
 
-## 9. Риски, ограничения, дальнейший план
+## 9. Risks, limitations, next steps
 
-| Риск / ограничение | Влияние | Митигация / план |
+| Risk / limitation | Impact | Mitigation / plan |
 |---|---|---|
-| DNS-rebinding TOCTOU: проверка резолва ≠ резолв reqwest’а | Теоретический обход SSRF | Документирован; для строгой защиты — резолв с пинингом IP (v2) или egress-proxy |
-| Секреты endpoints в plaintext в БД | Утечка БД = подделка подписей | Секреты не отдаются API; шифрование at-rest — уровень деплоя, не MVP |
-| Rate limiter и метрики in-memory | При >1 процессе лимиты/счётчики приблизительны | Задокументировано «один бинарник на БД»; v2 — Redis или PG-счётчики |
-| SSE polling 500 мс | Задержка статуса до ~0.5 с, нагрузка на PG | Приемлемо для MVP; v2 — `LISTEN/NOTIFY` |
-| `docker compose up` не был прогнан на момент аудита | Риск сюрпризов в образе | Проверены: compose-конфиг, stub-слой Dockerfile, release-сборка теми же командами. Первый запуск у пользователя — контрольная точка |
+| DNS-rebinding TOCTOU: resolve check ≠ reqwest's resolve | Theoretical SSRF bypass | Documented; strict protection = resolve with IP pinning (v2) or egress proxy |
+| Endpoint secrets in plaintext in the DB | DB leak = forged signatures | Secrets not returned by API; encryption at-rest = deploy-level, not MVP |
+| Rate limiter and metrics in-memory | With >1 process limits/counters are approximate | Documented "one binary per DB"; v2 = Redis or Postgres counters |
+| SSE polling 500 ms | Status latency up to ~0.5 s, Postgres load | Acceptable for MVP; v2 = `LISTEN/NOTIFY` |
+| `docker compose up` not run at audit time | Possible image surprises | Verified: compose config, Dockerfile stub layer, release build with same commands. First user run is the control point |
 
-**Дальше по ТЗ (v2):** multi-tenancy (`tenant_id` по API-ключу, начиная с
-миграции схемы), gRPC streaming статуса доставки поверх тех же state-переходов,
-testcontainers в CI вместо зависимости от внешнего `DATABASE_URL`.
+**Next per spec (v2):** multi-tenancy (`tenant_id` per API key, starting from schema migration), gRPC
+streaming of delivery status over the same state transitions, Testcontainers in CI
+instead of dependency on an external `DATABASE_URL`.
 
 ---
 
-## Приложение A. Воспроизведение проверки
+## Appendix A. Reproducing verification
 
 ```bash
-# unit + integration (integration нужен реальный Postgres):
-./scripts/test.sh                                   # поднимет PG в Docker
-# или, при заданном DATABASE_URL, тесты используют его (таблицы truncate-ятся)
+# unit + integration (integration requires a real Postgres):
+./scripts/test.sh                                   # will start Postgres in Docker
+# or, with DATABASE_URL set, tests use it (tables are truncated)
 
-# smoke E2E вручную:
+# manual smoke E2E:
 docker compose up --build
 curl localhost:8080/health
 curl -X POST localhost:8080/endpoints -H 'content-type: application/json' \
@@ -266,15 +265,15 @@ curl -X POST localhost:8080/events -H 'content-type: application/json' \
 curl -N localhost:8080/events/<event-id>/attempts   # SSE: attempt → done
 ```
 
-## Приложение B. Трассировка требований → тесты
+## Appendix B. Requirements → tests traceability
 
-| Требование (§1.1) | Unit | Integration | Smoke |
+| Requirement (§1.1) | Unit | Integration | Smoke |
 |---|---|---|---|
-| 4 schedule/jitter | `domain::tests::{schedule_matches_spec,jitter_stays_in_bounds}` | косвенно (ускоренный schedule) | — |
-| 5 DLQ/replay | классификация `domain::tests::classification` | полный цикл 500→DLQ→replay→delivered, двойной replay = 409 | wrong-secret → DLQ → replay → purge |
-| 6 HMAC | `security::tests::hmac_test_vector` (вектор сверен с Python) | подпись входящего запроса совпала | `receiver.py`: `signature_ok=True` |
-| 7 idempotency | — | дубль: тот же id, одна доставка | — |
-| 8 SSE | — | — | кадры attempt + done |
+| 4 schedule/jitter | `domain::tests::{schedule_matches_spec,jitter_stays_in_bounds}` | indirect (accelerated schedule) | — |
+| 5 DLQ/replay | `domain::tests::classification` | full cycle 500→DLQ→replay→delivered, double replay = 409 | wrong-secret → DLQ → replay → purge |
+| 6 HMAC | `security::tests::hmac_test_vector` (vector cross-checked with Python) | incoming request signature matched | `receiver.py`: `signature_ok=True` |
+| 7 idempotency | — | duplicate: same id, one delivery | — |
+| 8 SSE | — | — | attempt + done frames |
 | 9 rate limit | `state::tests::rate_limiter_enforces_window` | — | — |
-| 10 metrics | `metrics::tests::render_prometheus_text` | счётчик по endpoint присутствует | `webhook_delivery_total{…}` |
-| SSRF (из §1.4) | `security::tests::blocked_hosts` | loopback разрешён только с флагом | — |
+| 10 metrics | `metrics::tests::render_prometheus_text` | per-endpoint counter present | `webhook_delivery_total{…}` |
+| SSRF (from §1.4) | `security::tests::blocked_hosts` | loopback allowed only with flag | — |
