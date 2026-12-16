@@ -1,6 +1,8 @@
 # rusthook
 
-> Self-hosted webhook delivery service. One Rust binary + Postgres. Retries, DLQ, HMAC signatures, real-time dashboard.
+**hookrelay — Rust implementation** (crate/binary name: `rusthook`, historical)
+
+> Self-hosted webhook delivery service. One Rust binary + Postgres. Retries, DLQ, HMAC signatures, real-time delivery status (SSE).
 
 Svix, but ~2,000 lines and you can read every line in one sitting.
 
@@ -105,7 +107,7 @@ ok = hmac.compare_digest(sig_from_header, expected)
 
 **Retry policy.** Transport errors, timeouts, `408`, `429` and `5xx` are
 retryable with delays 5s → 5m → 30m → 2h → 5h → 10h (±20% jitter): 7 tries
-over ~18.5 hours, then DLQ. Any other non-2xx (e.g. `400`, `401`, `404`) is
+over ~17.6 hours, then DLQ. Any other non-2xx (e.g. `400`, `401`, `404`) is
 **permanent** and goes straight to DLQ — retrying a 400 for 18 hours helps
 nobody. Redirects are followed up to 3 times, never to a private address.
 
@@ -202,6 +204,8 @@ docs/           SDLC: исходные данные и цель, анализ р
 ~2,100 lines of Rust in `src/` including unit tests; 85 lines of SQL.
 
 ## Known limitations
+
+- Docker images were not built in the development sandbox (compose config validated); the first `docker compose up --build` is the control point.
 
 - Single-process assumptions: the per-endpoint rate limiter and Prometheus
   counters are in-memory (reset on restart), so run exactly one binary per

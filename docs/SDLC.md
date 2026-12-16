@@ -225,9 +225,9 @@ smoke E2E (бинарник + curl + `examples/receiver.py`) → clippy/fmt → 
 | Карта модулей | `src/lib.rs` — crate-level SDLC map |
 
 **Коммиты** (история читается как этапы, каждый коммит собирается и несёт свои тесты):
-`7614925` idea → `8de2b7a` skeleton → `613f493` domain → `9a4d419` db/state/metrics →
-`2eb93fa` api → `67612ff` worker+bin (smoke) → `f98b7c3` integration tests →
-`64f618c` deploy → финальный коммит с этим документом. SDLC-аннотации в комментариях
+`b1d11b7` idea → `da385aa` skeleton → `a7dfd75` domain → `0ace08a` db/state/metrics →
+`9b07225` api → `4520293` worker+bin (smoke) → `e4517b8` integration tests →
+`1225b65` deploy → финальный коммит с этим документом. SDLC-аннотации в комментариях
 кода появились вместе с соответствующими модулями. Дальше правило: каждая фича —
 отдельный коммит с указанием этапа и способа проверки в сообщении.
 
