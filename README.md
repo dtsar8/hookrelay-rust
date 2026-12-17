@@ -38,6 +38,16 @@ docker compose up --build        # app on :8080, Postgres on 127.0.0.1:5433
 
 Then create an endpoint and send an event (see [Walkthrough](#walkthrough)).
 
+> **Docker quirks:**
+> - SSRF bypass: `ALLOW_PRIVATE_ENDPOINTS=1` (same as Go/Python/Node).
+> - To reach a receiver on the host from a container add `--add-host=host.docker.internal:host-gateway`
+>   and register the endpoint as `http://host.docker.internal:<port>`.
+> - First Docker build downloads and compiles all Cargo dependencies (~44 s); subsequent builds
+>   reuse the cached dependency layer and compile only changed sources (~7 s).
+>   The Dockerfile touches sources after `COPY` to prevent Cargo from reusing the dep-stub binary.
+> - Idempotency key is read from the **`Idempotency-Key` header**.
+> - See [impl-quirks.md](https://github.com/dtsar8/hookrelay/blob/main/docs/impl-quirks.md) for the full cross-impl reference.
+
 ### Demo receiver
 
 ```bash
